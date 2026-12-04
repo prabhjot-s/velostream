@@ -31,20 +31,25 @@
           <span id="url-hint" class="hint">
             Paste a public VK video link (vk.com / vkvideo.ru) or a direct .mp4 / .m3u8 URL.
           </span>
-          <input
-            type="url"
-            id="video-url"
-            name="url"
-            required
-            placeholder="https://vk.com/video-123456_789012"
-            autocomplete="url"
-            autocorrect="off"
-            autocapitalize="none"
-            spellcheck="false"
-            enterkeyhint="go"
-            aria-describedby="url-hint"
-            data-error="url-error"
-          >
+          <div class="url-input-row">
+            <input
+              type="url"
+              id="video-url"
+              name="url"
+              required
+              placeholder="https://vk.com/video-123456_789012"
+              autocomplete="url"
+              autocorrect="off"
+              autocapitalize="none"
+              spellcheck="false"
+              enterkeyhint="go"
+              aria-describedby="url-hint"
+              data-error="url-error"
+            >
+            <button type="button" id="paste-url-btn" class="btn-secondary" title="Paste link from clipboard">
+              Paste
+            </button>
+          </div>
           <div id="url-error" class="error-msg">
             <span role="img" aria-label="Error">⚠</span> Enter a valid http:// or https:// video URL.
           </div>

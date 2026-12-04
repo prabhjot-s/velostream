@@ -81,6 +81,29 @@ class DesktopBridge:
     def __init__(self, server: _ServerController) -> None:
         self._server = server
         self.window: webview.Window | None = None
+        self._is_fullscreen = False
+
+    def read_clipboard(self) -> str:
+        try:
+            if sys.platform == "darwin":
+                return subprocess.check_output(["pbpaste"], text=True)
+            if sys.platform == "win32":
+                return subprocess.check_output(
+                    ["powershell", "-NoProfile", "-NonInteractive", "-Command", "Get-Clipboard"],
+                    text=True,
+                )
+        except Exception:
+            pass
+        return ""
+
+    def toggle_fullscreen(self, want_fullscreen: bool | None = None) -> bool:
+        if not self.window:
+            return False
+        target = (not self._is_fullscreen) if want_fullscreen is None else bool(want_fullscreen)
+        if target != self._is_fullscreen:
+            self.window.toggle_fullscreen()
+            self._is_fullscreen = target
+        return self._is_fullscreen
 
     def open_downloads_folder(self) -> str:
         if not self._server.app:

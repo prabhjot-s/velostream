@@ -1,6 +1,7 @@
 (() => {
   const resolveForm = document.getElementById('resolve-form');
   const urlInput = document.getElementById('video-url');
+  const pasteUrlBtn = document.getElementById('paste-url-btn');
   const concurrencySelect = document.getElementById('concurrency-select');
   const lookaheadSelect = document.getElementById('lookahead-select');
   const resolveBtn = document.getElementById('resolve-btn');
@@ -183,6 +184,36 @@
       urlInput.classList.toggle('user-invalid-fallback', !urlInput.validity.valid);
     }
     syncValidationAria(urlInput, false);
+  });
+
+  pasteUrlBtn.addEventListener('click', async () => {
+    let text = '';
+    try {
+      if (window.pywebview?.api?.read_clipboard) {
+        text = await window.pywebview.api.read_clipboard();
+      } else if (navigator.clipboard?.readText) {
+        text = await navigator.clipboard.readText();
+      }
+    } catch {
+      text = '';
+    }
+
+    const trimmed = String(text || '').trim();
+    if (!trimmed) {
+      showFeedback('Clipboard is empty or clipboard access was denied. Press Cmd+V / Ctrl+V in the URL box.', true);
+      urlInput.focus();
+      return;
+    }
+
+    urlInput.value = trimmed;
+    urlInput.classList.remove('user-invalid-fallback');
+    syncValidationAria(urlInput, false);
+    clearFeedback();
+    pasteUrlBtn.textContent = 'Pasted!';
+    setTimeout(() => {
+      pasteUrlBtn.textContent = 'Paste';
+    }, 1200);
+    resolveBtn.focus();
   });
 
   const formatBytes = (bytes) => {
@@ -756,17 +787,56 @@
     }
   };
 
+  const setPseudoFullscreen = (enabled) => {
+    videoFrame.classList.toggle('is-pseudo-fullscreen', enabled);
+    document.body.classList.toggle('has-pseudo-fullscreen', enabled);
+    fullscreenBtn.textContent = enabled ? '✕' : '⛶';
+    fullscreenBtn.setAttribute('aria-pressed', enabled ? 'true' : 'false');
+  };
+
   const toggleFullscreen = async () => {
+    const inPseudo = videoFrame.classList.contains('is-pseudo-fullscreen');
+    const inNativeDomFs = Boolean(document.fullscreenElement);
+
+    // Desktop app path (pywebview WKWebView / WebView2)
+    if (window.pywebview?.api?.toggle_fullscreen) {
+      const wantFs = !inPseudo;
+      setPseudoFullscreen(wantFs);
+      try {
+        await window.pywebview.api.toggle_fullscreen(wantFs);
+      } catch {
+        // Pseudo-fullscreen still fills the window even if OS fullscreen call is ignored
+      }
+      videoFrame.focus({ preventScroll: true });
+      return;
+    }
+
+    // Standard browser Fullscreen API with pseudo-fullscreen fallback
     try {
-      if (document.fullscreenElement) {
+      if (inNativeDomFs) {
         await document.exitFullscreen();
-      } else {
+        setPseudoFullscreen(false);
+        return;
+      }
+      if (inPseudo) {
+        setPseudoFullscreen(false);
+        return;
+      }
+      if (typeof videoFrame.requestFullscreen === 'function') {
         await videoFrame.requestFullscreen();
+        return;
       }
     } catch {
-      // Ignore fullscreen rejection
+      // Fall through to pseudo-fullscreen if browser rejects native fullscreen
     }
+    setPseudoFullscreen(!inPseudo);
   };
+
+  document.addEventListener('fullscreenchange', () => {
+    const active = Boolean(document.fullscreenElement);
+    fullscreenBtn.textContent = active ? '✕' : '⛶';
+    fullscreenBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
+  });
 
   const toggleCaptions = () => {
     enableSubsChk.checked = !enableSubsChk.checked;
@@ -881,6 +951,9 @@
       event.preventDefault();
       toggleMute();
     } else if (key === 'f' || key === 'F') {
+      event.preventDefault();
+      toggleFullscreen();
+    } else if (key === 'Escape' && videoFrame.classList.contains('is-pseudo-fullscreen')) {
       event.preventDefault();
       toggleFullscreen();
     } else if (key === 'c' || key === 'C') {

@@ -331,6 +331,7 @@ async def test_hls_download_and_health_and_ui_serving(tmp_path: Path):
             assert index.status == 200
             html = await index.text()
             assert "VeloStream" in html
+            assert 'id="paste-url-btn"' in html
             assert 'id="seek-back-btn"' in html
             assert 'id="seek-fwd-btn"' in html
             assert 'id="seek-slider"' in html

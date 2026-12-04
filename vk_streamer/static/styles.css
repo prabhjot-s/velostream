@@ -221,6 +221,13 @@
     min-height: 36px;
   }
 
+  .url-input-row {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 0.5rem;
+    align-items: center;
+  }
+
   :is(input:user-invalid, input.user-invalid-fallback) {
     border-color: var(--error-color);
     background-color: var(--error-bg);
@@ -232,7 +239,7 @@
     font-size: 0.875rem;
   }
 
-  :is(input:user-invalid, input.user-invalid-fallback) + .error-msg {
+  .field:has(:is(input:user-invalid, input.user-invalid-fallback)) .error-msg {
     display: block;
   }
 
@@ -348,8 +355,23 @@
     user-select: none;
   }
 
-  .video-frame:fullscreen {
+  .video-frame:fullscreen,
+  .video-frame.is-pseudo-fullscreen {
     border-radius: 0;
+  }
+
+  .video-frame.is-pseudo-fullscreen {
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    height: 100vh;
+    z-index: 9999;
+    margin: 0;
+    aspect-ratio: auto;
+  }
+
+  body.has-pseudo-fullscreen {
+    overflow: hidden;
   }
 
   .video-frame video {
