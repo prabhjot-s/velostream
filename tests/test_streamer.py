@@ -12,6 +12,8 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 import pytest
 
+from vk_streamer.desktop import _ServerController, _wait_for_health
+from vk_streamer.platform_utils import find_ffmpeg, resource_path
 from vk_streamer.range_accelerator import parse_range_header
 from vk_streamer.resolver import select_playable_formats, strip_ansi
 from vk_streamer.server import TRANSLATIONS_KEY, create_app
@@ -483,5 +485,19 @@ async def test_tts_dub_synthesis_and_subtitle_endpoints(tmp_path: Path):
 
             del_r = await client.delete(f"/api/translate/{tid}")
             assert del_r.status == 200
+
+
+def test_platform_utils_and_desktop_server_controller():
+    static_dir = resource_path("static")
+    assert (static_dir / "index.html").exists()
+    assert find_ffmpeg() is not None
+
+    srv = _ServerController()
+    port = srv.start()
+    try:
+        assert port > 0
+        _wait_for_health(port)
+    finally:
+        srv.stop()
 
 

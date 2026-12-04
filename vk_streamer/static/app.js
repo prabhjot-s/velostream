@@ -232,6 +232,18 @@
       healthPill.textContent = parts.join(' · ');
       downloadDirLabel.textContent = `Saves to ${data.download_dir}`;
 
+      if (window.pywebview?.api?.open_downloads_folder && !document.getElementById('open-folder-btn')) {
+        const openBtn = document.createElement('button');
+        openBtn.type = 'button';
+        openBtn.id = 'open-folder-btn';
+        openBtn.className = 'btn-secondary';
+        openBtn.textContent = 'Open Folder';
+        openBtn.addEventListener('click', () => {
+          window.pywebview.api.open_downloads_folder();
+        });
+        downloadDirLabel.after(openBtn);
+      }
+
       if (Array.isArray(data.models) && data.models.length) {
         modelSelect.replaceChildren();
         for (const m of data.models) {
@@ -1040,6 +1052,17 @@
     await teardownTranslation();
     announcer.textContent = 'Live English translation stopped.';
   });
+
+  const wireDesktopSubtitleSave = (linkEl, fmt) => {
+    linkEl.addEventListener('click', (event) => {
+      if (activeTranslationId && window.pywebview?.api?.save_subtitles) {
+        event.preventDefault();
+        window.pywebview.api.save_subtitles(activeTranslationId, fmt);
+      }
+    });
+  };
+  wireDesktopSubtitleSave(exportVttLink, 'vtt');
+  wireDesktopSubtitleSave(exportSrtLink, 'srt');
 
   copyUrlBtn.addEventListener('click', async () => {
     if (!localStreamUrlInput.value) return;

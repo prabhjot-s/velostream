@@ -65,6 +65,17 @@ Browser (<video> / hls.js) or VLC / MPV
 
 ## Installation & Quick Start
 
+### Option 1: Standalone Desktop App (No Terminal Required)
+
+Download the latest installer from the [Releases page](https://github.com/prabhjot-s/velostream/releases):
+
+- **macOS (Apple Silicon)**: Download `VeloStream-macOS-arm64.dmg`, open it, and drag **VeloStream** into **Applications**.
+- **Windows (x64)**: Download and run `VeloStream-Setup-x64.exe` (or extract `VeloStream-Windows-x64.zip`).
+
+The desktop app bundles `ffmpeg` and `whisper-cli` inside the application package and opens a native window backed by the local `127.0.0.1` engine.
+
+### Option 2: Run from Source (CLI / Browser)
+
 ```bash
 git clone https://github.com/prabhjot-s/velostream.git
 cd velostream
@@ -75,6 +86,12 @@ Start the local server and open the web UI:
 
 ```bash
 uv run velostream --open-browser
+```
+
+Or launch the desktop window directly from source:
+
+```bash
+uv run velostream-desktop
 ```
 
 *(Or `uv run python -m vk_streamer --open-browser`.)*

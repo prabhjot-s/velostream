@@ -8,11 +8,14 @@ import json
 from pathlib import Path
 import re
 import shutil
+import sys
 import tempfile
 from typing import Any
 
 import aiohttp
 import edge_tts
+
+from vk_streamer.platform_utils import find_ffmpeg, find_whisper_cli, subprocess_env
 
 
 MODELS_DIR = Path.home() / ".cache" / "vk-streamer" / "models"
@@ -136,30 +139,16 @@ async def synthesize_speech(
             # Fall back to offline macOS voice if Edge TTS fails or is offline
             voice_name = "Samantha"
 
-    say_bin = shutil.which("say")
-    afconvert_bin = shutil.which("afconvert")
-    if not say_bin:
-        raise RuntimeError("No TTS engine available (macOS 'say' not found and edge-tts failed).")
+    say_bin = shutil.which("say") if sys.platform == "darwin" else None
+    afconvert_bin = shutil.which("afconvert") if sys.platform == "darwin" else None
 
-    aiff_path = output_dir / f"{stem}.aiff"
-    m4a_path = output_dir / f"{stem}.m4a"
-    proc = await asyncio.create_subprocess_exec(
-        say_bin,
-        "-v",
-        voice_name,
-        "-r",
-        "195",
-        "-o",
-        str(aiff_path),
-        text,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
-    _, stderr = await proc.communicate()
-    if proc.returncode != 0 or not aiff_path.exists():
-        # Retry with default voice if requested voice isn't installed
-        proc2 = await asyncio.create_subprocess_exec(
+    if say_bin:
+        aiff_path = output_dir / f"{stem}.aiff"
+        m4a_path = output_dir / f"{stem}.m4a"
+        proc = await asyncio.create_subprocess_exec(
             say_bin,
+            "-v",
+            voice_name,
             "-r",
             "195",
             "-o",
@@ -168,28 +157,66 @@ async def synthesize_speech(
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        await proc2.communicate()
-        if proc2.returncode != 0 or not aiff_path.exists():
-            raise RuntimeError(f"macOS say failed: {stderr.decode('utf-8', errors='replace')}")
+        _, stderr = await proc.communicate()
+        if proc.returncode != 0 or not aiff_path.exists():
+            proc2 = await asyncio.create_subprocess_exec(
+                say_bin,
+                "-r",
+                "195",
+                "-o",
+                str(aiff_path),
+                text,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            await proc2.communicate()
+            if proc2.returncode != 0 or not aiff_path.exists():
+                raise RuntimeError(f"macOS say failed: {stderr.decode('utf-8', errors='replace')}")
 
-    if afconvert_bin:
-        conv = await asyncio.create_subprocess_exec(
-            afconvert_bin,
-            "-f",
-            "m4af",
-            "-d",
-            "aac",
-            str(aiff_path),
-            str(m4a_path),
+        if afconvert_bin:
+            conv = await asyncio.create_subprocess_exec(
+                afconvert_bin,
+                "-f",
+                "m4af",
+                "-d",
+                "aac",
+                str(aiff_path),
+                str(m4a_path),
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            await conv.communicate()
+            aiff_path.unlink(missing_ok=True)
+            if conv.returncode == 0 and m4a_path.exists():
+                return m4a_path, "audio/mp4"
+
+        return aiff_path, "audio/aiff"
+
+    if sys.platform == "win32":
+        wav_path = output_dir / f"{stem}.wav"
+        ps_bin = shutil.which("powershell") or "powershell.exe"
+        safe_text = text.replace("'", "''")
+        ps_script = (
+            "Add-Type -AssemblyName System.Speech; "
+            "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+            f"$s.SetOutputToWaveFile('{str(wav_path).replace(chr(39), chr(39)*2)}'); "
+            f"$s.Speak('{safe_text}'); "
+            "$s.Dispose()"
+        )
+        proc = await asyncio.create_subprocess_exec(
+            ps_bin,
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            ps_script,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        await conv.communicate()
-        aiff_path.unlink(missing_ok=True)
-        if conv.returncode == 0 and m4a_path.exists():
-            return m4a_path, "audio/mp4"
+        await proc.communicate()
+        if proc.returncode == 0 and wav_path.exists() and wav_path.stat().st_size > 100:
+            return wav_path, "audio/wav"
 
-    return aiff_path, "audio/aiff"
+    raise RuntimeError("No TTS engine available (edge-tts failed and no OS speech synthesizer found).")
 
 
 class TranslationSession:
@@ -293,7 +320,7 @@ class TranslationSession:
         return model_path
 
     async def _extract_audio_window(self, start_sec: float, wav_path: Path) -> bool:
-        ffmpeg_bin = shutil.which("ffmpeg")
+        ffmpeg_bin = find_ffmpeg()
         if not ffmpeg_bin:
             raise RuntimeError("ffmpeg is required for live audio extraction.")
 
@@ -318,6 +345,7 @@ class TranslationSession:
             str(wav_path),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            env=subprocess_env(),
         )
         _, stderr = await proc.communicate()
         if proc.returncode != 0:
@@ -331,7 +359,7 @@ class TranslationSession:
     async def _transcribe_and_translate(
         self, model_path: Path, wav_path: Path, window_start_sec: float
     ) -> list[tuple[float, float, str]]:
-        whisper_bin = shutil.which("whisper-cli")
+        whisper_bin = find_whisper_cli()
         if not whisper_bin:
             raise RuntimeError("whisper-cli (whisper.cpp) is not installed.")
 
@@ -352,6 +380,7 @@ class TranslationSession:
             str(wav_path),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            env=subprocess_env(),
         )
         _, stderr = await proc.communicate()
         json_path = Path(f"{out_prefix}.json")

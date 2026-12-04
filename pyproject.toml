@@ -3,11 +3,14 @@ name = "velostream"
 version = "0.1.0"
 description = "VeloStream: Multi-connection video streaming proxy, parallel downloader, and live AI subtitle/voice translator"
 readme = "README.md"
-license = { text = "MIT" }
+license = "MIT"
 requires-python = ">=3.9"
 dependencies = [
     "aiohttp>=3.10.0",
     "edge-tts>=7.4.2",
+    "imageio-ffmpeg>=0.6.0",
+    "pyinstaller>=6.22.3",
+    "pywebview>=6.2.1",
     "yt-dlp>=2025.1.0",
 ]
 
@@ -19,11 +22,15 @@ dev = [
 
 [project.scripts]
 velostream = "vk_streamer.server:main"
+velostream-desktop = "vk_streamer.desktop:main"
 vk-streamer = "vk_streamer.server:main"
 
 [build-system]
 requires = ["setuptools>=68.0"]
 build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["vk_streamer*"]
 
 [tool.pytest.ini_options]
 asyncio_default_fixture_loop_scope = "function"

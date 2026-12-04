@@ -1,0 +1,106 @@
+name: Release Desktop Installers
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Set up Python 3.12
+        run: uv python install 3.12
+
+      - name: Install whisper-cpp via Homebrew
+        run: brew install whisper-cpp
+
+      - name: Install dependencies
+        run: uv sync --python 3.12
+
+      - name: Build VeloStream.app and DMG
+        run: uv run --python 3.12 python scripts/build_desktop.py --dmg
+
+      - name: Rename macOS DMG artifact
+        run: mv dist/VeloStream-macOS.dmg dist/VeloStream-macOS-arm64.dmg
+
+      - name: Upload macOS DMG
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-dmg
+          path: dist/VeloStream-macOS-arm64.dmg
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Set up Python 3.12
+        run: uv python install 3.12
+
+      - name: Download whisper.cpp Windows x64 binaries
+        shell: pwsh
+        run: |
+          $url = "https://github.com/ggml-org/whisper.cpp/releases/latest/download/whisper-bin-x64.zip"
+          New-Item -ItemType Directory -Force -Path build\whisper-win | Out-Null
+          Invoke-WebRequest -Uri $url -OutFile build\whisper-win.zip
+          Expand-Archive -Path build\whisper-win.zip -DestinationPath build\whisper-win -Force
+
+      - name: Install dependencies
+        run: uv sync --python 3.12
+
+      - name: Build VeloStream.exe bundle
+        shell: pwsh
+        run: |
+          $whisperExe = Get-ChildItem -Path build\whisper-win -Filter "whisper-cli.exe" -Recurse | Select-Object -First 1
+          if ($whisperExe) {
+            uv run --python 3.12 python scripts/build_desktop.py --whisper-dir $whisperExe.DirectoryName
+          } else {
+            uv run --python 3.12 python scripts/build_desktop.py
+          }
+
+      - name: Build Windows Inno Setup Installer
+        shell: pwsh
+        run: |
+          iscc scripts\windows_installer.iss
+
+      - name: Create Portable Windows ZIP
+        shell: pwsh
+        run: |
+          Compress-Archive -Path dist\VeloStream\* -DestinationPath dist\VeloStream-Windows-x64.zip -Force
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-installers
+          path: |
+            dist/VeloStream-Setup-x64.exe
+            dist/VeloStream-Windows-x64.zip
+
+  publish-release:
+    needs: [build-macos, build-windows]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: artifacts/*

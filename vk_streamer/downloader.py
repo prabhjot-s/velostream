@@ -15,6 +15,7 @@ import uuid
 
 import aiohttp
 
+from vk_streamer.platform_utils import find_ffmpeg, subprocess_env
 from vk_streamer.range_accelerator import ThroughputTracker
 
 
@@ -364,7 +365,7 @@ class DownloadManager:
                 for seg_file in seg_files:
                     out_f.write(seg_file.read_bytes())
 
-            ffmpeg_bin = shutil.which("ffmpeg")
+            ffmpeg_bin = find_ffmpeg()
             if ffmpeg_bin:
                 proc = await asyncio.create_subprocess_exec(
                     ffmpeg_bin,
@@ -378,6 +379,7 @@ class DownloadManager:
                     str(job.output_path),
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
+                    env=subprocess_env(),
                 )
                 _, stderr = await proc.communicate()
                 if proc.returncode != 0:

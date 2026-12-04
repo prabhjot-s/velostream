@@ -13,12 +13,13 @@ from aiohttp import web
 
 from vk_streamer.downloader import DownloadManager
 from vk_streamer.hls_accelerator import HlsStreamSession
+from vk_streamer.platform_utils import find_ffmpeg, find_whisper_cli, resource_path
 from vk_streamer.range_accelerator import DEFAULT_CHUNK_SIZE, RangeStreamSession
 from vk_streamer.resolver import MediaResolveError, resolve_media_url, validate_http_url
 from vk_streamer.translator import MODEL_SPECS, VOICE_OPTIONS, TranslationSession
 
 
-STATIC_DIR = Path(__file__).parent / "static"
+STATIC_DIR = resource_path("static")
 MAX_ACTIVE_SESSIONS = 12
 
 SESSIONS_KEY = web.AppKey("sessions", dict)
@@ -73,8 +74,8 @@ def create_app(
         return web.json_response(
             {
                 "ok": True,
-                "ffmpeg_available": shutil.which("ffmpeg") is not None,
-                "whisper_available": shutil.which("whisper-cli") is not None,
+                "ffmpeg_available": find_ffmpeg() is not None,
+                "whisper_available": find_whisper_cli() is not None,
                 "say_available": shutil.which("say") is not None,
                 "download_dir": str(downloads.download_dir),
                 "models": [

@@ -2,9 +2,11 @@
 .venv/
 __pycache__/
 *.py[cod]
-*.egg-info/
-dist/
+# PyInstaller & builds
+*.spec
 build/
+dist/
+*.egg-info/
 .pytest_cache/
 .ruff_cache/
 
