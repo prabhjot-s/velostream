@@ -1,0 +1,298 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>VeloStream — Accelerated Video Streamer &amp; Live EN Translator</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <a href="#main-content" class="skip-link visually-hidden">Skip to main content</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <div>
+        <h1>VeloStream</h1>
+        <p class="subtitle">Multi-connection lookahead proxy, parallel downloader &amp; live Russian-to-English dubbing</p>
+      </div>
+      <div class="status-pill" id="health-pill" role="status" aria-live="polite">
+        Checking local engine…
+      </div>
+    </div>
+  </header>
+
+  <main id="main-content" class="container layout-grid">
+    <section class="card control-panel" aria-labelledby="resolve-heading">
+      <h2 id="resolve-heading">1. Load Video URL</h2>
+      <form id="resolve-form" aria-labelledby="resolve-heading" novalidate>
+        <div class="field">
+          <label for="video-url">Video or Direct Stream URL <span aria-hidden="true">*</span></label>
+          <span id="url-hint" class="hint">
+            Paste a public VK video link (vk.com / vkvideo.ru) or a direct .mp4 / .m3u8 URL.
+          </span>
+          <input
+            type="url"
+            id="video-url"
+            name="url"
+            required
+            placeholder="https://vk.com/video-123456_789012"
+            autocomplete="url"
+            autocorrect="off"
+            autocapitalize="none"
+            spellcheck="false"
+            enterkeyhint="go"
+            aria-describedby="url-hint"
+            data-error="url-error"
+          >
+          <div id="url-error" class="error-msg">
+            <span role="img" aria-label="Error">⚠</span> Enter a valid http:// or https:// video URL.
+          </div>
+        </div>
+
+        <fieldset class="options-grid">
+          <legend>Acceleration Settings</legend>
+          <div class="field">
+            <label for="concurrency-select">Parallel Connections</label>
+            <select id="concurrency-select" name="concurrency">
+              <option value="4">4 connections</option>
+              <option value="8" selected>8 connections (Recommended)</option>
+              <option value="12">12 connections</option>
+              <option value="16">16 connections</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="lookahead-select">Lookahead Buffer</label>
+            <select id="lookahead-select" name="lookahead_mb">
+              <option value="16">16 MiB ahead</option>
+              <option value="32" selected>32 MiB ahead (Recommended)</option>
+              <option value="64">64 MiB ahead</option>
+              <option value="128">128 MiB ahead</option>
+            </select>
+          </div>
+        </fieldset>
+
+        <div class="actions-row">
+          <button type="submit" id="resolve-btn" class="btn-primary">Resolve &amp; Prepare Stream</button>
+        </div>
+      </form>
+
+      <div id="resolve-feedback" class="feedback" role="status" aria-live="polite" hidden></div>
+
+      <section id="format-section" class="format-section" aria-labelledby="format-heading" hidden>
+        <h3 id="format-heading">2. Select Quality &amp; Action</h3>
+        <div class="video-meta" id="video-meta"></div>
+
+        <div class="field">
+          <label for="format-select">Available Formats</label>
+          <select id="format-select" name="format_id"></select>
+        </div>
+
+        <div class="actions-row">
+          <button type="button" id="stream-btn" class="btn-primary">Stream in Browser</button>
+          <button type="button" id="download-btn" class="btn-secondary">Download to Disk</button>
+        </div>
+      </section>
+    </section>
+
+    <section class="card player-panel" aria-labelledby="player-heading">
+      <div class="panel-header">
+        <h2 id="player-heading">Accelerated Player</h2>
+        <span id="stream-mode-badge" class="badge" hidden>Idle</span>
+      </div>
+
+      <div class="video-frame" id="video-frame" tabindex="0" aria-label="Video player. Use Left and Right arrows to seek 10 seconds, Space or K to play/pause, F for fullscreen.">
+        <video id="video-player" playsinline preload="metadata"></video>
+
+        <div class="video-subtitle-overlay" id="video-subtitle-overlay" hidden aria-hidden="true"></div>
+        <div class="seek-osd seek-osd-left" id="seek-osd-left" aria-hidden="true">⏪ -10s</div>
+        <div class="seek-osd seek-osd-right" id="seek-osd-right" aria-hidden="true">+10s ⏩</div>
+        <div class="center-osd" id="center-osd" aria-hidden="true"></div>
+
+        <div class="player-controls" id="player-controls">
+          <div class="seek-row">
+            <div class="seek-track-wrap">
+              <div class="seek-buffered" id="seek-buffered"></div>
+              <label for="seek-slider" class="visually-hidden">Seek timeline</label>
+              <input
+                type="range"
+                id="seek-slider"
+                class="player-slider seek-slider"
+                min="0"
+                max="100"
+                step="0.1"
+                value="0"
+              >
+            </div>
+          </div>
+
+          <div class="controls-bar">
+            <div class="controls-left">
+              <button type="button" class="ctrl-btn" id="play-pause-btn" aria-label="Play or pause (Space / K)" title="Play/Pause (Space or K)">
+                ▶
+              </button>
+              <button type="button" class="ctrl-btn" id="seek-back-btn" aria-label="Rewind 10 seconds (Left arrow / J)" title="Rewind 10s (← or J)">
+                -10s
+              </button>
+              <button type="button" class="ctrl-btn" id="seek-fwd-btn" aria-label="Forward 10 seconds (Right arrow / L)" title="Forward 10s (→ or L)">
+                +10s
+              </button>
+
+              <div class="volume-group">
+                <button type="button" class="ctrl-btn" id="mute-btn" aria-label="Mute or unmute (M)" title="Mute/Unmute (M)">
+                  🔊
+                </button>
+                <label for="volume-slider" class="visually-hidden">Volume</label>
+                <input
+                  type="range"
+                  id="volume-slider"
+                  class="player-slider volume-slider"
+                  min="0"
+                  max="100"
+                  step="1"
+                  value="100"
+                >
+              </div>
+
+              <span class="time-display" id="time-display">0:00 / 0:00</span>
+            </div>
+
+            <div class="controls-right">
+              <label for="speed-select" class="visually-hidden">Playback speed</label>
+              <select id="speed-select" class="ctrl-select" title="Playback speed (< / >)">
+                <option value="0.5">0.5x</option>
+                <option value="0.75">0.75x</option>
+                <option value="1" selected>1x</option>
+                <option value="1.25">1.25x</option>
+                <option value="1.5">1.5x</option>
+                <option value="2">2x</option>
+              </select>
+              <button type="button" class="ctrl-btn" id="cc-toggle-btn" aria-pressed="true" aria-label="Toggle captions (C)" title="Captions (C)">
+                CC
+              </button>
+              <button type="button" class="ctrl-btn" id="pip-btn" aria-label="Picture in Picture" title="Picture-in-Picture">
+                PiP
+              </button>
+              <button type="button" class="ctrl-btn" id="fullscreen-btn" aria-label="Toggle fullscreen (F)" title="Fullscreen (F)">
+                ⛶
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <p class="hint shortcuts-hint">
+        Shortcuts: <kbd>←</kbd>/<kbd>→</kbd> or <kbd>J</kbd>/<kbd>L</kbd> (±10s) · <kbd>Space</kbd>/<kbd>K</kbd> (Play/Pause) · <kbd>↑</kbd>/<kbd>↓</kbd> (Volume) · <kbd>M</kbd> (Mute) · <kbd>C</kbd> (Captions) · <kbd>F</kbd> (Fullscreen) · Double-click left/right side (±10s)
+      </p>
+
+      <div id="stream-url-bar" class="stream-url-bar" hidden>
+        <label for="local-stream-url" class="visually-hidden">Local accelerated stream URL</label>
+        <input
+          type="text"
+          id="local-stream-url"
+          readonly
+          aria-describedby="vlc-hint"
+        >
+        <button type="button" id="copy-url-btn" class="btn-secondary">Copy URL for VLC / MPV</button>
+      </div>
+      <p id="vlc-hint" class="hint" hidden>
+        Tip: You can also open this local URL in VLC, IINA, or MPV for hardware-accelerated playback buffered through the multi-connection proxy.
+      </p>
+
+      <dl class="telemetry-grid" id="telemetry-grid" aria-label="Live stream buffer telemetry">
+        <div class="stat-box">
+          <dt>Fetch Speed</dt>
+          <dd id="stat-speed">0 MB/s</dd>
+        </div>
+        <div class="stat-box">
+          <dt>Buffered Cache</dt>
+          <dd id="stat-cache">0 MB</dd>
+        </div>
+        <div class="stat-box">
+          <dt>Cache Hits / Misses</dt>
+          <dd id="stat-hits">0 / 0</dd>
+        </div>
+        <div class="stat-box">
+          <dt>Active Workers</dt>
+          <dd id="stat-workers">0</dd>
+        </div>
+      </dl>
+
+      <section class="translate-panel" aria-labelledby="translate-heading">
+        <div class="panel-header">
+          <h3 id="translate-heading">Live English Subtitles &amp; Voice Dubbing</h3>
+          <span id="translate-status-badge" class="badge">Idle</span>
+        </div>
+
+        <div class="translate-grid">
+          <div class="field">
+            <label for="source-lang-select">Spoken Language</label>
+            <select id="source-lang-select">
+              <option value="ru" selected>Russian (ru)</option>
+              <option value="auto">Auto-detect</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="model-select">Whisper Model</label>
+            <select id="model-select">
+              <option value="small-q5_1" selected>Whisper Small Q5 (181 MB · Recommended)</option>
+              <option value="base-q5_1">Whisper Base Q5 (57 MB · Fastest)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="voice-select">English Dub Voice</label>
+            <select id="voice-select"></select>
+          </div>
+          <div class="field">
+            <label for="duck-volume">Original Audio While Dubbing (<span id="duck-volume-val">10%</span>)</label>
+            <input type="range" id="duck-volume" min="0" max="100" value="10">
+          </div>
+        </div>
+
+        <div class="toggles-row">
+          <label class="inline-check" for="enable-subs-chk">
+            <input type="checkbox" id="enable-subs-chk" checked>
+            <span>Show live English captions on video</span>
+          </label>
+          <label class="inline-check" for="enable-dub-chk">
+            <input type="checkbox" id="enable-dub-chk" checked>
+            <span>Speak English voice over Russian audio</span>
+          </label>
+        </div>
+
+        <div class="actions-row">
+          <button type="button" id="start-translate-btn" class="btn-primary" disabled>Start Live EN Translation</button>
+          <button type="button" id="stop-translate-btn" class="btn-secondary" hidden>Stop Translation</button>
+          <a id="export-vtt-link" class="btn-link" href="#" hidden>Download .VTT</a>
+          <a id="export-srt-link" class="btn-link" href="#" hidden>Download .SRT</a>
+        </div>
+
+        <div id="live-caption-box" class="live-caption-box" aria-live="off">
+          <p class="hint" id="translate-empty-hint">Start streaming a video, then click "Start Live EN Translation" to generate English subtitles and voice dubbing on the go.</p>
+          <ol id="cues-list" class="cues-list" hidden></ol>
+        </div>
+      </section>
+    </section>
+
+    <section class="card downloads-panel" aria-labelledby="downloads-heading">
+      <div class="panel-header">
+        <h2 id="downloads-heading">Parallel Downloads</h2>
+        <span id="download-dir-label" class="hint"></span>
+      </div>
+      <div id="downloads-empty" class="empty-state">
+        No downloads yet. Resolve a video and select "Download to Disk" to save it with multi-connection acceleration.
+      </div>
+      <ul id="downloads-list" class="downloads-list" hidden></ul>
+    </section>
+  </main>
+
+  <footer class="site-footer container">
+    <p>Runs locally on 127.0.0.1. Only supports publicly accessible or user-authorized non-DRM streams.</p>
+  </footer>
+
+  <div id="sr-announcer" class="visually-hidden" aria-live="polite"></div>
+
+  <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.18/dist/hls.min.js" crossorigin="anonymous"></script>
+  <script src="/static/app.js" defer></script>
+</body>
+</html>
