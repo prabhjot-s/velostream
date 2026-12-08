@@ -102,6 +102,37 @@ def _build_mock_upstream(mp4_payload: bytes, segments: dict[str, bytes]):
     return app, request_log
 
 
+def _build_range_handler(payload: bytes, content_type: str):
+    async def handle(request: web.Request) -> web.Response:
+        total = len(payload)
+        range_hdr = request.headers.get("Range")
+        if range_hdr:
+            parsed = parse_range_header(range_hdr, total)
+            if parsed is None:
+                return web.Response(status=416, headers={"Content-Range": f"bytes */{total}"})
+            start, end = parsed
+            headers = {
+                "Content-Type": content_type,
+                "Content-Range": f"bytes {start}-{end}/{total}",
+                "Content-Length": str(end - start + 1),
+                "Accept-Ranges": "bytes",
+            }
+            if request.method == "HEAD":
+                return web.Response(status=206, headers=headers)
+            return web.Response(status=206, body=payload[start : end + 1], headers=headers)
+
+        headers = {
+            "Content-Type": content_type,
+            "Content-Length": str(total),
+            "Accept-Ranges": "bytes",
+        }
+        if request.method == "HEAD":
+            return web.Response(status=200, headers=headers)
+        return web.Response(status=200, body=payload, headers=headers)
+
+    return handle
+
+
 def test_parse_range_header():
     assert parse_range_header("bytes=0-9", 100) == (0, 9)
     assert parse_range_header("bytes=50-", 100) == (50, 99)
@@ -500,5 +531,188 @@ def test_platform_utils_and_desktop_server_controller():
         _wait_for_health(port)
     finally:
         srv.stop()
+
+
+def test_youtube_split_format_selection_and_audio_preference():
+    raw_formats = [
+        {"format_id": "sb0", "url": "https://i.ytimg.com/sb0.mhtml", "ext": "mhtml", "protocol": "mhtml", "vcodec": "none", "acodec": "none"},
+        {"format_id": "234-0", "url": "https://cdn.example/a_es.m3u8", "ext": "mp4", "vcodec": "none", "acodec": None, "protocol": "m3u8_native", "language_preference": -1, "format_note": "Español - dubbed"},
+        {"format_id": "234-1", "url": "https://cdn.example/a_en.m3u8", "ext": "mp4", "vcodec": "none", "acodec": None, "protocol": "m3u8_native", "language_preference": 10, "format_note": "English - original (original)"},
+        {"format_id": "140-0", "url": "https://cdn.example/a_es.m4a", "ext": "m4a", "vcodec": "none", "acodec": "mp4a.40.2", "protocol": "https", "language_preference": -1, "format_note": "Spanish, medium", "tbr": 129.0},
+        {"format_id": "140-1", "url": "https://cdn.example/a_en.m4a", "ext": "m4a", "vcodec": "none", "acodec": "mp4a.40.2", "protocol": "https", "language_preference": 10, "format_note": "English original (default), medium", "tbr": 129.0},
+        {"format_id": "251-1", "url": "https://cdn.example/a_en.webm", "ext": "webm", "vcodec": "none", "acodec": "opus", "protocol": "https", "language_preference": 10, "format_note": "English original (default), medium", "tbr": 128.0},
+        {"format_id": "270", "url": "https://cdn.example/v1080_h264.m3u8", "ext": "mp4", "width": 1920, "height": 1080, "vcodec": "avc1.640028", "acodec": "none", "protocol": "m3u8_native", "tbr": 4500.0},
+        {"format_id": "614", "url": "https://cdn.example/v1080_vp9.m3u8", "ext": "mp4", "width": 1920, "height": 1080, "vcodec": "vp09.00.40.08", "acodec": "none", "protocol": "m3u8_native", "tbr": 3200.0},
+        {"format_id": "625", "url": "https://cdn.example/v2160_vp9.m3u8", "ext": "mp4", "width": 3840, "height": 2160, "vcodec": "vp09.00.50.08", "acodec": "none", "protocol": "m3u8_native", "tbr": 14000.0},
+        {"format_id": "137", "url": "https://cdn.example/v1080.mp4", "ext": "mp4", "width": 1920, "height": 1080, "vcodec": "avc1.640028", "acodec": "none", "protocol": "https", "tbr": 4200.0},
+        {"format_id": "313", "url": "https://cdn.example/v2160.webm", "ext": "webm", "width": 3840, "height": 2160, "vcodec": "vp9", "acodec": "none", "protocol": "https", "tbr": 15000.0},
+    ]
+    opts = select_playable_formats(raw_formats, {"User-Agent": "Test"})
+    ids = [o.format_id for o in opts]
+    assert "sb0" not in ids
+    assert ids == ["625", "313", "270", "137", "614"]
+
+    by_id = {o.format_id: o for o in opts}
+    assert by_id["270"].audio_url == "https://cdn.example/a_en.m3u8"
+    assert by_id["270"].audio_stream_type == "hls"
+    assert by_id["137"].audio_url == "https://cdn.example/a_en.m4a"
+    assert by_id["137"].audio_stream_type == "mp4"
+    assert by_id["137"].ext == "mp4"
+    assert by_id["313"].audio_url == "https://cdn.example/a_en.webm"
+    assert by_id["313"].ext == "webm"
+
+
+@pytest.mark.asyncio
+async def test_dual_track_hls_and_paired_mp4_stream_and_download(tmp_path: Path):
+    ffmpeg_bin = find_ffmpeg()
+    assert ffmpeg_bin is not None
+
+    vid_file = tmp_path / "src_v.mp4"
+    aud_file = tmp_path / "src_a.m4a"
+    subprocess.run(
+        [
+            ffmpeg_bin,
+            "-y",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=duration=1:size=160x120:rate=15",
+            "-c:v",
+            "mpeg4",
+            str(vid_file),
+        ],
+        check=True,
+    )
+    subprocess.run(
+        [
+            ffmpeg_bin,
+            "-y",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=1",
+            "-c:a",
+            "aac",
+            str(aud_file),
+        ],
+        check=True,
+    )
+    video_bytes = vid_file.read_bytes()
+    audio_bytes = aud_file.read_bytes()
+
+    v_seg = b"VSEG" * 512
+    a_seg = b"ASEG" * 256
+
+    async def handle_v_m3u8(_request: web.Request) -> web.Response:
+        return web.Response(
+            text="#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2.0,\nvseg_000.ts\n#EXT-X-ENDLIST\n",
+            content_type="application/vnd.apple.mpegurl",
+        )
+
+    async def handle_a_m3u8(_request: web.Request) -> web.Response:
+        return web.Response(
+            text="#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2.0,\naseg_000.ts\n#EXT-X-ENDLIST\n",
+            content_type="application/vnd.apple.mpegurl",
+        )
+
+    async def handle_vseg(_request: web.Request) -> web.Response:
+        return web.Response(body=v_seg, content_type="video/mp2t")
+
+    async def handle_aseg(_request: web.Request) -> web.Response:
+        return web.Response(body=a_seg, content_type="video/mp2t")
+
+    upstream_app = web.Application()
+    v_handler = _build_range_handler(video_bytes, "video/mp4")
+    a_handler = _build_range_handler(audio_bytes, "audio/mp4")
+    upstream_app.router.add_route("GET", "/video.mp4", v_handler)
+    upstream_app.router.add_route("HEAD", "/video.mp4", v_handler)
+    upstream_app.router.add_route("GET", "/audio.m4a", a_handler)
+    upstream_app.router.add_route("HEAD", "/audio.m4a", a_handler)
+    upstream_app.router.add_get("/video.m3u8", handle_v_m3u8)
+    upstream_app.router.add_get("/audio.m3u8", handle_a_m3u8)
+    upstream_app.router.add_get("/vseg_000.ts", handle_vseg)
+    upstream_app.router.add_get("/aseg_000.ts", handle_aseg)
+
+    async with TestServer(upstream_app) as upstream_srv:
+        app = create_app(download_dir=tmp_path)
+        async with TestClient(TestServer(app)) as client:
+            # 1) Dual-track HLS virtual master playlist
+            hls_sess_r = await client.post(
+                "/api/sessions",
+                json={
+                    "url": str(upstream_srv.make_url("/video.m3u8")),
+                    "audio_url": str(upstream_srv.make_url("/audio.m3u8")),
+                    "stream_type": "hls",
+                    "width": 1280,
+                    "height": 720,
+                    "tbr": 2500,
+                },
+            )
+            assert hls_sess_r.status == 200
+            hls_sess = await hls_sess_r.json()
+            master_r = await client.get(hls_sess["stream_path"])
+            assert master_r.status == 200
+            master_txt = await master_r.text()
+            assert "#EXT-X-MEDIA:TYPE=AUDIO" in master_txt
+            assert "RESOLUTION=1280x720" in master_txt
+            assert "BANDWIDTH=2500000" in master_txt
+
+            # 2) Paired MP4 video + audio Range proxy session
+            mp4_sess_r = await client.post(
+                "/api/sessions",
+                json={
+                    "url": str(upstream_srv.make_url("/video.mp4")),
+                    "audio_url": str(upstream_srv.make_url("/audio.m4a")),
+                    "stream_type": "mp4",
+                },
+            )
+            assert mp4_sess_r.status == 200
+            mp4_sess = await mp4_sess_r.json()
+            assert "audio_stream_path" in mp4_sess
+
+            v_resp = await client.get(mp4_sess["stream_path"], headers={"Range": "bytes=0-127"})
+            assert v_resp.status == 206
+            assert await v_resp.read() == video_bytes[:128]
+
+            a_resp = await client.get(mp4_sess["audio_stream_path"], headers={"Range": "bytes=0-127"})
+            assert a_resp.status == 206
+            assert await a_resp.read() == audio_bytes[:128]
+
+            stats_r = await client.get(f"/api/sessions/{mp4_sess['session_id']}/stats")
+            assert (await stats_r.json())["mode"] == "mp4-range-paired"
+
+            # 3) Paired MP4 + M4A parallel download and ffmpeg mux
+            dl_r = await client.post(
+                "/api/downloads",
+                json={
+                    "title": "YouTube Paired Test",
+                    "url": str(upstream_srv.make_url("/video.mp4")),
+                    "stream_type": "mp4",
+                    "audio_url": str(upstream_srv.make_url("/audio.m4a")),
+                    "audio_stream_type": "mp4",
+                    "ext": "mp4",
+                },
+            )
+            assert dl_r.status == 201
+            job_id = (await dl_r.json())["job"]["job_id"]
+
+            job_data = None
+            for _ in range(100):
+                lst = await (await client.get("/api/downloads")).json()
+                job_data = next(j for j in lst["jobs"] if j["job_id"] == job_id)
+                if job_data["status"] in ("completed", "failed"):
+                    break
+                await asyncio.sleep(0.05)
+
+            assert job_data is not None
+            assert job_data["status"] == "completed", job_data.get("error")
+            out_file = Path(job_data["output_path"])
+            assert out_file.exists()
+            assert out_file.suffix == ".mp4"
+            assert out_file.stat().st_size > 1000
 
 

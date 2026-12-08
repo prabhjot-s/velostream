@@ -67,6 +67,7 @@
   let currentResolved = null;
   let activeSessionId = null;
   let activeHls = null;
+  let syncAudio = null;
   let statsTimer = null;
 
   // Live translation & dubbing state
@@ -383,6 +384,20 @@
     return liveTrack;
   };
 
+  const applyPlayerVolume = (vol) => {
+    videoPlayer.volume = vol;
+    if (syncAudio) {
+      syncAudio.volume = vol;
+    }
+  };
+
+  const applyPlayerMuted = (muted) => {
+    videoPlayer.muted = muted;
+    if (syncAudio) {
+      syncAudio.muted = muted;
+    }
+  };
+
   const teardownDubAudio = () => {
     dubAudio.pause();
     dubAudio.removeAttribute('src');
@@ -392,7 +407,7 @@
     }
     dubBlobCache.clear();
     spokenCueIds.clear();
-    videoPlayer.volume = userNormalVolume;
+    applyPlayerVolume(userNormalVolume);
   };
 
   const teardownTranslation = async () => {
@@ -438,6 +453,12 @@
     if (activeHls) {
       activeHls.destroy();
       activeHls = null;
+    }
+    if (syncAudio) {
+      syncAudio.pause();
+      syncAudio.removeAttribute('src');
+      syncAudio.load();
+      syncAudio = null;
     }
     videoPlayer.pause();
     videoPlayer.removeAttribute('src');
@@ -485,6 +506,12 @@
           url: fmt.url,
           stream_type: fmt.stream_type,
           headers: fmt.headers || {},
+          audio_url: fmt.audio_url || null,
+          audio_stream_type: fmt.audio_stream_type || null,
+          audio_headers: fmt.audio_headers || {},
+          width: fmt.width || null,
+          height: fmt.height || null,
+          tbr: fmt.tbr || null,
           concurrency,
           lookahead_mb: lookaheadMb,
           lookahead_segments: Math.max(6, Math.round(lookaheadMb / 3)),
@@ -501,10 +528,21 @@
       localStreamUrlInput.value = streamUrl;
       streamUrlBar.hidden = false;
       vlcHint.hidden = false;
-      streamModeBadge.textContent =
-        data.stream_type === 'hls' ? 'HLS Parallel Prefetch' : 'MP4 Range Accelerator';
+      streamModeBadge.textContent = data.audio_stream_url
+        ? 'MP4 + Audio Range Proxy'
+        : data.stream_type === 'hls'
+          ? 'HLS Parallel Prefetch'
+          : 'MP4 Range Accelerator';
       streamModeBadge.hidden = false;
       startTranslateBtn.disabled = false;
+
+      if (data.audio_stream_url) {
+        syncAudio = new Audio(data.audio_stream_url);
+        syncAudio.preload = 'auto';
+        syncAudio.volume = userNormalVolume;
+        syncAudio.muted = videoPlayer.muted;
+        syncAudio.playbackRate = videoPlayer.playbackRate || 1;
+      }
 
       if (data.stream_type === 'hls') {
         if (window.Hls && window.Hls.isSupported()) {
@@ -516,6 +554,19 @@
           activeHls.attachMedia(videoPlayer);
           activeHls.on(window.Hls.Events.MANIFEST_PARSED, () => {
             videoPlayer.play().catch(() => {});
+          });
+          activeHls.on(window.Hls.Events.ERROR, (_event, errData) => {
+            if (!errData?.fatal) return;
+            if (errData.type === window.Hls.ErrorTypes.NETWORK_ERROR) {
+              activeHls?.startLoad();
+            } else if (errData.type === window.Hls.ErrorTypes.MEDIA_ERROR) {
+              activeHls?.recoverMediaError();
+            } else {
+              showFeedback(
+                `HLS playback error (${errData.details || 'codec unsupported'}). Try another format (e.g. H.264) or copy the URL into VLC/MPV.`,
+                true
+              );
+            }
           });
         } else if (videoPlayer.canPlayType('application/vnd.apple.mpegurl')) {
           videoPlayer.src = streamUrl;
@@ -685,9 +736,9 @@
       spokenCueIds.add(currentCue.cue_id);
       activeDubCueId = currentCue.cue_id;
 
-      // Duck original Russian audio while English voice plays
+      // Duck original audio while English voice plays
       const duckRatio = Number(duckVolumeRange.value) / 100;
-      videoPlayer.volume = Math.min(userNormalVolume, duckRatio);
+      applyPlayerVolume(Math.min(userNormalVolume, duckRatio));
 
       const srcUrl = dubBlobCache.get(currentCue.cue_id) || currentCue.dub_url;
       dubAudio.src = srcUrl;
@@ -705,7 +756,7 @@
 
   dubAudio.addEventListener('ended', () => {
     activeDubCueId = null;
-    videoPlayer.volume = userNormalVolume;
+    applyPlayerVolume(userNormalVolume);
   });
 
   const updatePlayerChrome = () => {
@@ -761,12 +812,12 @@
   const setUserVolume = (vol01) => {
     const clamped = Math.max(0, Math.min(1, vol01));
     userNormalVolume = clamped;
-    videoPlayer.muted = clamped === 0;
+    applyPlayerMuted(clamped === 0);
     if (activeDubCueId === null) {
-      videoPlayer.volume = clamped;
+      applyPlayerVolume(clamped);
     } else {
       const duckRatio = Number(duckVolumeRange.value) / 100;
-      videoPlayer.volume = Math.min(clamped, duckRatio);
+      applyPlayerVolume(Math.min(clamped, duckRatio));
     }
     volumeSlider.value = String(Math.round(clamped * 100));
     syncSliderVars(volumeSlider);
@@ -775,11 +826,11 @@
 
   const toggleMute = () => {
     if (videoPlayer.muted || userNormalVolume === 0) {
-      videoPlayer.muted = false;
+      applyPlayerMuted(false);
       setUserVolume(userNormalVolume > 0 ? userNormalVolume : 0.8);
       showCenterOsd('🔊 Unmuted');
     } else {
-      videoPlayer.muted = true;
+      applyPlayerMuted(true);
       muteBtn.textContent = '🔇';
       volumeSlider.value = '0';
       syncSliderVars(volumeSlider);
@@ -987,16 +1038,53 @@
 
   videoPlayer.addEventListener('timeupdate', () => {
     updatePlayerChrome();
+    if (syncAudio && !videoPlayer.paused && syncAudio.readyState >= 2) {
+      const drift = Math.abs((syncAudio.currentTime || 0) - (videoPlayer.currentTime || 0));
+      if (drift > 0.25) {
+        syncAudio.currentTime = videoPlayer.currentTime || 0;
+      }
+      if (syncAudio.paused) {
+        syncAudio.play().catch(() => {});
+      }
+    }
     syncDubAndActiveCue();
   });
 
+  videoPlayer.addEventListener('ratechange', () => {
+    if (syncAudio) {
+      syncAudio.playbackRate = videoPlayer.playbackRate || 1;
+    }
+  });
+
+  videoPlayer.addEventListener('waiting', () => {
+    if (syncAudio) {
+      syncAudio.pause();
+    }
+  });
+
+  videoPlayer.addEventListener('playing', () => {
+    if (syncAudio) {
+      syncAudio.currentTime = videoPlayer.currentTime || 0;
+      syncAudio.playbackRate = videoPlayer.playbackRate || 1;
+      syncAudio.play().catch(() => {});
+    }
+  });
+
   videoPlayer.addEventListener('pause', () => {
+    if (syncAudio) {
+      syncAudio.pause();
+    }
     dubAudio.pause();
-    videoPlayer.volume = userNormalVolume;
+    applyPlayerVolume(userNormalVolume);
     updatePlayerChrome();
   });
 
   videoPlayer.addEventListener('play', () => {
+    if (syncAudio) {
+      syncAudio.currentTime = videoPlayer.currentTime || 0;
+      syncAudio.playbackRate = videoPlayer.playbackRate || 1;
+      syncAudio.play().catch(() => {});
+    }
     if (activeDubCueId !== null && enableDubChk.checked && dubAudio.src && !dubAudio.ended) {
       dubAudio.play().catch(() => {});
     }
@@ -1005,9 +1093,12 @@
   });
 
   videoPlayer.addEventListener('seeked', () => {
+    if (syncAudio) {
+      syncAudio.currentTime = videoPlayer.currentTime || 0;
+    }
     dubAudio.pause();
     activeDubCueId = null;
-    videoPlayer.volume = userNormalVolume;
+    applyPlayerVolume(userNormalVolume);
     const t = videoPlayer.currentTime;
     // Allow future cues from the seeked point onward to speak again
     for (const cue of allCues) {
@@ -1038,7 +1129,7 @@
     if (!enableDubChk.checked) {
       dubAudio.pause();
       activeDubCueId = null;
-      videoPlayer.volume = userNormalVolume;
+      applyPlayerVolume(userNormalVolume);
     }
     if (activeTranslationId) {
       fetch(`/api/translate/${activeTranslationId}/state`, {
@@ -1066,7 +1157,7 @@
   duckVolumeRange.addEventListener('input', () => {
     duckVolumeVal.textContent = `${duckVolumeRange.value}%`;
     if (activeDubCueId !== null) {
-      videoPlayer.volume = Math.min(userNormalVolume, Number(duckVolumeRange.value) / 100);
+      applyPlayerVolume(Math.min(userNormalVolume, Number(duckVolumeRange.value) / 100));
     }
   });
 
@@ -1254,6 +1345,10 @@
           url: fmt.url,
           stream_type: fmt.stream_type,
           headers: fmt.headers || {},
+          audio_url: fmt.audio_url || null,
+          audio_stream_type: fmt.audio_stream_type || null,
+          audio_headers: fmt.audio_headers || {},
+          ext: fmt.ext || 'mp4',
           concurrency: Number(concurrencySelect.value),
         }),
       });

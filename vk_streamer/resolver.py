@@ -1,4 +1,4 @@
-"""Media URL resolver using yt-dlp (for VK and supported pages) and direct HTTP probing."""
+"""Media URL resolver using yt-dlp (for YouTube, VK, and supported pages) and direct HTTP probing."""
 
 from __future__ import annotations
 
@@ -17,6 +17,15 @@ from yt_dlp.utils import ExtractorError, clean_html, urlencode_postdata
 
 DIRECT_VIDEO_EXTS = (".mp4", ".webm", ".mov", ".m4v", ".mkv")
 DIRECT_HLS_EXTS = (".m3u8",)
+SKIP_DIRECT_PROBE_HOSTS = (
+    "youtube.com",
+    "youtu.be",
+    "music.youtube.com",
+    "vk.com",
+    "vkvideo.ru",
+    "vk.ru",
+)
+SKIP_FORMATS_EXTS = {"mhtml", "jpg", "jpeg", "png", "webp", "vtt", "srt", "ttml"}
 ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*m")
 
 _VK_PATCH_LOCK = threading.Lock()
@@ -104,6 +113,12 @@ class FormatOption:
     has_audio: bool = True
     has_video: bool = True
     headers: dict[str, str] = field(default_factory=dict)
+    audio_url: str | None = None
+    audio_stream_type: str | None = None  # "mp4" or "hls"
+    audio_ext: str | None = None
+    audio_headers: dict[str, str] = field(default_factory=dict)
+    vcodec: str | None = None
+    acodec: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -119,6 +134,12 @@ class FormatOption:
             "has_audio": self.has_audio,
             "has_video": self.has_video,
             "headers": self.headers,
+            "audio_url": self.audio_url,
+            "audio_stream_type": self.audio_stream_type,
+            "audio_ext": self.audio_ext,
+            "audio_headers": self.audio_headers,
+            "vcodec": self.vcodec,
+            "acodec": self.acodec,
         }
 
 
@@ -164,21 +185,111 @@ def _classify_stream_type(url: str, protocol: str | None = None, ext: str | None
     return "mp4"
 
 
-def _format_label(fmt: dict[str, Any], stream_type: str) -> str:
+def _codec_family(vcodec: str | None) -> str:
+    if not vcodec or vcodec == "none":
+        return ""
+    lower = vcodec.lower()
+    if lower.startswith(("avc", "h264")):
+        return "h264"
+    if lower.startswith(("vp9", "vp09")):
+        return "vp9"
+    if lower.startswith(("av01", "av1")):
+        return "av1"
+    if lower.startswith(("hev1", "hvc1", "hevc")):
+        return "hevc"
+    return lower.split(".")[0]
+
+
+def _codec_display(vcodec: str | None) -> str:
+    fam = _codec_family(vcodec)
+    return {
+        "h264": "H.264",
+        "vp9": "VP9",
+        "av1": "AV1",
+        "hevc": "HEVC",
+    }.get(fam, fam.upper())
+
+
+def _is_universal_vcodec(vcodec: str | None) -> bool:
+    fam = _codec_family(vcodec)
+    return fam in ("", "h264")
+
+
+def _format_label(
+    fmt: dict[str, Any],
+    stream_type: str,
+    *,
+    codec_tag: str | None = None,
+    size_override: int | None = None,
+) -> str:
     height = fmt.get("height")
     res = f"{height}p" if height else (fmt.get("format_note") or fmt.get("format_id") or "stream")
     ext = fmt.get("ext") or ("m3u8" if stream_type == "hls" else "mp4")
-    kind = "HLS" if stream_type == "hls" else "MP4"
+    kind = "HLS" if stream_type == "hls" else ext.upper()
+    detail = f"{kind}/{codec_tag}" if codec_tag else f"{kind}/{ext}"
     fps = fmt.get("fps")
     fps_str = f" {int(fps)}fps" if fps and fps > 30 else ""
-    size = fmt.get("filesize") or fmt.get("filesize_approx")
+    size = size_override if size_override is not None else (fmt.get("filesize") or fmt.get("filesize_approx"))
     size_str = f" · {size / (1024 * 1024):.1f} MB" if size else ""
-    return f"{res}{fps_str} ({kind}/{ext}){size_str}"
+    return f"{res}{fps_str} ({detail}){size_str}"
+
+
+def _merged_headers(base_headers: dict[str, str], fmt: dict[str, Any]) -> dict[str, str]:
+    headers = dict(base_headers)
+    if isinstance(fmt.get("http_headers"), dict):
+        headers.update({str(k): str(v) for k, v in fmt["http_headers"].items()})
+    return headers
+
+
+def _audio_rank(
+    fmt: dict[str, Any], stream_type: str, target_video_ext: str
+) -> tuple[int, int, int, int, int, float]:
+    lang_pref_raw = fmt.get("language_preference")
+    lang_pref = int(lang_pref_raw) if isinstance(lang_pref_raw, (int, float)) else 0
+    note = str(fmt.get("format_note") or "").lower()
+    if ("original" in note or "default" in note) and "dubbed" not in note:
+        is_original = 1
+    elif "dubbed" in note:
+        is_original = -1
+    else:
+        is_original = 0
+
+    ext = str(fmt.get("ext") or "").lower()
+    if stream_type == "mp4":
+        if target_video_ext == "webm":
+            container_match = 1 if ext == "webm" else 0
+        else:
+            container_match = 1 if ext in ("m4a", "mp4") else 0
+    else:
+        container_match = 1
+
+    fmt_id = str(fmt.get("format_id") or "").lower()
+    is_non_drc = 0 if "-drc" in fmt_id else 1
+    is_high_note = 2 if "high" in note else (1 if "medium" in note else 0)
+    tbr = float(fmt.get("tbr") or 0.0)
+    return (is_original, lang_pref, container_match, is_non_drc, is_high_note, tbr)
+
+
+def _pick_best_audio(
+    audio_candidates: list[dict[str, Any]],
+    stream_type: str,
+    target_video_ext: str,
+) -> dict[str, Any] | None:
+    matching = [f for f in audio_candidates if f["_stream_type"] == stream_type]
+    if not matching:
+        return None
+    return max(matching, key=lambda f: _audio_rank(f, stream_type, target_video_ext))
 
 
 def select_playable_formats(raw_formats: list[dict[str, Any]], base_headers: dict[str, str]) -> list[FormatOption]:
-    """Filter and sort yt-dlp format dicts into browser-playable MP4/HLS FormatOptions."""
-    options: list[FormatOption] = []
+    """Filter and sort yt-dlp format dicts into browser-playable MP4/HLS FormatOptions.
+
+    Supports both muxed streams (VK, direct links) and split video+audio streams (YouTube DASH/HLS).
+    """
+    muxed_options: list[FormatOption] = []
+    muxed_keys: set[tuple[int | None, str]] = set()
+    audio_candidates: list[dict[str, Any]] = []
+    video_only_candidates: list[dict[str, Any]] = []
     seen_urls: set[str] = set()
 
     for fmt in raw_formats:
@@ -187,54 +298,135 @@ def select_playable_formats(raw_formats: list[dict[str, Any]], base_headers: dic
         if fmt.get("has_drm"):
             continue
         fmt_url = fmt.get("url")
-        if not fmt_url or not str(fmt_url).startswith(("http://", "https://")) or fmt_url in seen_urls:
+        if not fmt_url or not str(fmt_url).startswith(("http://", "https://")):
             continue
 
-        format_id = str(fmt.get("format_id") or len(options))
+        ext = str(fmt.get("ext") or "").lower()
+        proto = str(fmt.get("protocol") or "").lower()
+        if ext in SKIP_FORMATS_EXTS or proto == "mhtml":
+            continue
+
+        format_id = str(fmt.get("format_id") or "")
         vcodec = fmt.get("vcodec")  # None means unknown/muxed; "none" means audio-only
         acodec = fmt.get("acodec")  # None means unknown/muxed; "none" means video-only
+        stream_type = _classify_stream_type(fmt_url, fmt.get("protocol"), fmt.get("ext"))
+
+        is_audio_only = (
+            vcodec == "none"
+            and (acodec not in (None, "none") or stream_type == "hls" or "audio" in format_id.lower())
+        ) or (vcodec is None and acodec is None and "audio" in format_id.lower())
+
+        if is_audio_only:
+            enriched = dict(fmt)
+            enriched["_stream_type"] = stream_type
+            audio_candidates.append(enriched)
+            continue
 
         if vcodec == "none":
             continue
-        if vcodec is None and acodec is None and "audio" in format_id.lower():
+
+        if acodec == "none":
+            enriched = dict(fmt)
+            enriched["_stream_type"] = stream_type
+            video_only_candidates.append(enriched)
             continue
 
-        has_video = True
-        has_audio = acodec != "none"
-
-        # Skip video-only streams (e.g. dash_sep-* or hls_fmp4-* with acodec="none")
-        if not has_audio:
+        if fmt_url in seen_urls:
             continue
-
-        stream_type = _classify_stream_type(fmt_url, fmt.get("protocol"), fmt.get("ext"))
         seen_urls.add(fmt_url)
 
-        fmt_headers = dict(base_headers)
-        if isinstance(fmt.get("http_headers"), dict):
-            fmt_headers.update({str(k): str(v) for k, v in fmt["http_headers"].items()})
-
-        options.append(
+        resolved_id = format_id or str(len(muxed_options))
+        fmt_headers = _merged_headers(base_headers, fmt)
+        height = fmt.get("height")
+        muxed_keys.add((height, stream_type))
+        muxed_options.append(
             FormatOption(
-                format_id=format_id,
+                format_id=resolved_id,
                 label=_format_label(fmt, stream_type),
                 url=fmt_url,
                 stream_type=stream_type,
                 ext=str(fmt.get("ext") or ("m3u8" if stream_type == "hls" else "mp4")),
                 width=fmt.get("width"),
-                height=fmt.get("height"),
+                height=height,
                 filesize=fmt.get("filesize") or fmt.get("filesize_approx"),
                 tbr=fmt.get("tbr"),
-                has_audio=has_audio,
-                has_video=has_video,
+                has_audio=True,
+                has_video=True,
                 headers=fmt_headers,
+                vcodec=str(vcodec) if vcodec else None,
+                acodec=str(acodec) if acodec else None,
             )
         )
 
-    # Prefer highest resolution, with progressive MP4 (range-accelerated) over HLS at equal height
+    # Pair split video-only formats with the best matching audio track when no muxed option
+    # exists at the same (height, stream_type) — e.g. YouTube 480p/720p/1080p/1440p/4K.
+    best_split_by_key: dict[tuple[int | None, str, str], tuple[tuple[float, float], FormatOption]] = {}
+    for fmt in video_only_candidates:
+        stream_type = fmt["_stream_type"]
+        height = fmt.get("height")
+        if (height, stream_type) in muxed_keys:
+            continue
+
+        fmt_url = fmt["url"]
+        if fmt_url in seen_urls:
+            continue
+
+        video_ext = str(fmt.get("ext") or ("m3u8" if stream_type == "hls" else "mp4")).lower()
+        audio_fmt = _pick_best_audio(audio_candidates, stream_type, video_ext)
+        if audio_fmt is None:
+            continue
+
+        seen_urls.add(fmt_url)
+        vcodec = str(fmt.get("vcodec") or "")
+        codec_fam = _codec_family(vcodec)
+        codec_tag = _codec_display(vcodec) or None
+        audio_ext = str(audio_fmt.get("ext") or ("m3u8" if stream_type == "hls" else "m4a")).lower()
+
+        v_size = fmt.get("filesize") or fmt.get("filesize_approx")
+        a_size = audio_fmt.get("filesize") or audio_fmt.get("filesize_approx")
+        combined_size = (v_size + a_size) if (v_size and a_size) else v_size
+
+        out_ext = "webm" if (stream_type == "mp4" and video_ext == "webm" and audio_ext == "webm") else (
+            "m3u8" if stream_type == "hls" else "mp4"
+        )
+
+        option = FormatOption(
+            format_id=str(fmt.get("format_id") or len(muxed_options) + len(best_split_by_key)),
+            label=_format_label(fmt, stream_type, codec_tag=codec_tag, size_override=combined_size),
+            url=fmt_url,
+            stream_type=stream_type,
+            ext=out_ext,
+            width=fmt.get("width"),
+            height=height,
+            filesize=combined_size,
+            tbr=fmt.get("tbr"),
+            has_audio=True,
+            has_video=True,
+            headers=_merged_headers(base_headers, fmt),
+            audio_url=audio_fmt["url"],
+            audio_stream_type=audio_fmt["_stream_type"],
+            audio_ext=audio_ext,
+            audio_headers=_merged_headers(base_headers, audio_fmt),
+            vcodec=vcodec or None,
+            acodec=str(audio_fmt.get("acodec")) if audio_fmt.get("acodec") else None,
+        )
+
+        dedup_key = (height, stream_type, codec_fam)
+        score = (float(fmt.get("fps") or 0.0), float(fmt.get("tbr") or 0.0))
+        prev = best_split_by_key.get(dedup_key)
+        if prev is None or score > prev[0]:
+            best_split_by_key[dedup_key] = (score, option)
+
+    options = muxed_options + [item[1] for item in best_split_by_key.values()]
+
+    # Prefer highest resolution; within equal height prefer muxed over split, universal codecs (H.264),
+    # muxed MP4 over muxed HLS, split HLS (single virtual master URL) over split MP4, then bitrate.
     options.sort(
         key=lambda o: (
             o.height or 0,
-            1 if o.stream_type == "mp4" else 0,
+            1 if not o.audio_url else 0,
+            1 if _is_universal_vcodec(o.vcodec) else 0,
+            (1 if o.stream_type == "mp4" else 0) if not o.audio_url else (1 if o.stream_type == "hls" else 0),
             o.tbr or 0.0,
         ),
         reverse=True,
@@ -269,9 +461,15 @@ def _extract_with_ytdlp_sync(url: str) -> dict[str, Any]:
 async def _probe_direct_url(url: str, client: aiohttp.ClientSession) -> ResolvedMedia | None:
     parsed = urlparse(url)
     path = parsed.path.lower()
+    host = (parsed.hostname or "").lower()
 
     is_hls_ext = path.endswith(DIRECT_HLS_EXTS)
     is_video_ext = path.endswith(DIRECT_VIDEO_EXTS)
+
+    if not (is_hls_ext or is_video_ext) and any(
+        host == h or host.endswith(f".{h}") for h in SKIP_DIRECT_PROBE_HOSTS
+    ):
+        return None
 
     content_type = ""
     content_length: int | None = None
@@ -367,12 +565,17 @@ async def resolve_media_url(url: str, client: aiohttp.ClientSession) -> Resolved
             "No compatible non-DRM playable formats were found for this URL."
         )
 
+    recommended = next(
+        (o for o in options if _is_universal_vcodec(o.vcodec)),
+        options[0],
+    )
+
     return ResolvedMedia(
-        title=str(info.get("title") or "VK Video"),
+        title=str(info.get("title") or "Video Stream"),
         source_url=cleaned,
         duration=info.get("duration"),
         thumbnail=info.get("thumbnail"),
         uploader=info.get("uploader") or info.get("channel"),
         formats=options,
-        recommended_format_id=options[0].format_id,
+        recommended_format_id=recommended.format_id,
     )

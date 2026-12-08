@@ -1,8 +1,8 @@
 # VeloStream
 
-**VeloStream** is a local multi-connection video streaming proxy, parallel downloader, custom web player, and real-time Russian-to-English subtitle & voice-dubbing studio.
+**VeloStream** is a local multi-connection video streaming proxy, parallel downloader, custom web player, and real-time subtitle & voice-dubbing studio.
 
-It solves slow buffering and single-connection CDN throttling in browsers (especially on VK Video / `vkvideo.ru` and progressive MP4/HLS streams) by splitting transfers across concurrent connections with a lookahead memory cache on `127.0.0.1` — while optionally translating spoken Russian into live English captions and dubbed audio on the fly.
+It solves slow buffering and single-connection CDN throttling in browsers (on YouTube, VK Video / `vkvideo.ru`, and progressive MP4/HLS streams) by splitting transfers across concurrent connections with a lookahead memory cache on `127.0.0.1` — while optionally translating spoken audio into live English captions and dubbed audio on the fly.
 
 ---
 
@@ -10,7 +10,7 @@ It solves slow buffering and single-connection CDN throttling in browsers (espec
 
 - **Parallel MP4 Byte-Range Accelerator**: Splits progressive MP4/WebM streams into 1 MiB chunks and pre-fetches a configurable lookahead buffer (16–128 MiB) across up to 16 concurrent connections, serving `206 Partial Content` directly from RAM for instant Chrome playback and scrubbing.
 - **Parallel HLS (`.m3u8`) Proxy & Prefetcher**: Rewrites playlists through the local proxy and pre-fetches upcoming media segments concurrently before `hls.js` or your desktop player requests them.
-- **Resilient VK & Direct URL Resolver**: Resolves `vk.com` and `vkvideo.ru` URLs via `yt-dlp` (with automatic `vk.com` → `vkvideo.ru` fallback on transport resets) as well as direct `.mp4` / `.m3u8` URLs. Rejects DRM-protected streams.
+- **Resilient YouTube, VK & Direct URL Resolver**: Resolves `youtube.com` / `youtu.be` (including split DASH & HLS video+audio streams up to 4K), `vk.com` and `vkvideo.ru` URLs via `yt-dlp` (with automatic `vk.com` → `vkvideo.ru` fallback on transport resets) as well as direct `.mp4` / `.m3u8` URLs. Rejects DRM-protected streams.
 - **High-Speed Multi-Connection Downloader**: Downloads progressive MP4s via parallel byte-range workers and HLS playlists via concurrent segment fetching (remuxed cleanly to `.mp4` with `ffmpeg` when available).
 - **Live On-the-Fly English Subtitles & Voice Dubbing**:
   - Extracts rolling 16-second audio windows straight from the cached local stream via `ffmpeg`.

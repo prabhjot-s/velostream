@@ -14,7 +14,7 @@
     <div class="container header-inner">
       <div>
         <h1>VeloStream</h1>
-        <p class="subtitle">Multi-connection lookahead proxy, parallel downloader &amp; live Russian-to-English dubbing</p>
+        <p class="subtitle">Multi-connection lookahead proxy, parallel downloader &amp; live English subtitle/voice dubbing</p>
       </div>
       <div class="status-pill" id="health-pill" role="status" aria-live="polite">
         Checking local engine…
@@ -29,7 +29,7 @@
         <div class="field">
           <label for="video-url">Video or Direct Stream URL <span aria-hidden="true">*</span></label>
           <span id="url-hint" class="hint">
-            Paste a public VK video link (vk.com / vkvideo.ru) or a direct .mp4 / .m3u8 URL.
+            Paste a public YouTube (youtube.com / youtu.be), VK Video (vk.com / vkvideo.ru), or direct .mp4 / .m3u8 URL.
           </span>
           <div class="url-input-row">
             <input
@@ -37,7 +37,7 @@
               id="video-url"
               name="url"
               required
-              placeholder="https://vk.com/video-123456_789012"
+              placeholder="https://www.youtube.com/watch?v=... or https://vk.com/video..."
               autocomplete="url"
               autocorrect="off"
               autocapitalize="none"
@@ -235,6 +235,15 @@
             <select id="source-lang-select">
               <option value="ru" selected>Russian (ru)</option>
               <option value="auto">Auto-detect</option>
+              <option value="es">Spanish (es)</option>
+              <option value="fr">French (fr)</option>
+              <option value="de">German (de)</option>
+              <option value="ja">Japanese (ja)</option>
+              <option value="ko">Korean (ko)</option>
+              <option value="zh">Chinese (zh)</option>
+              <option value="hi">Hindi (hi)</option>
+              <option value="pt">Portuguese (pt)</option>
+              <option value="ar">Arabic (ar)</option>
             </select>
           </div>
           <div class="field">
@@ -261,7 +270,7 @@
           </label>
           <label class="inline-check" for="enable-dub-chk">
             <input type="checkbox" id="enable-dub-chk" checked>
-            <span>Speak English voice over Russian audio</span>
+            <span>Speak English voice over original audio</span>
           </label>
         </div>
 

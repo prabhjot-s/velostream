@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 from pathlib import Path
 import shutil
 import uuid
@@ -23,6 +24,7 @@ STATIC_DIR = resource_path("static")
 MAX_ACTIVE_SESSIONS = 12
 
 SESSIONS_KEY = web.AppKey("sessions", dict)
+AUDIO_SESSIONS_KEY = web.AppKey("audio_sessions", dict)
 TRANSLATIONS_KEY = web.AppKey("translations", dict)
 CLIENT_KEY = web.AppKey("client", aiohttp.ClientSession)
 DOWNLOADS_KEY = web.AppKey("downloads", DownloadManager)
@@ -36,6 +38,7 @@ def create_app(
 ) -> web.Application:
     app = web.Application()
     app[SESSIONS_KEY] = {}
+    app[AUDIO_SESSIONS_KEY] = {}
     app[TRANSLATIONS_KEY] = {}
     app[OWNS_CLIENT_KEY] = client_session is None
     app[DOWNLOAD_DIR_KEY] = download_dir
@@ -56,6 +59,9 @@ def create_app(
         for tr in list(application[TRANSLATIONS_KEY].values()):
             await tr.close()
         application[TRANSLATIONS_KEY].clear()
+        for session in list(application[AUDIO_SESSIONS_KEY].values()):
+            await session.close()
+        application[AUDIO_SESSIONS_KEY].clear()
         for session in list(application[SESSIONS_KEY].values()):
             await session.close()
         application[SESSIONS_KEY].clear()
@@ -114,20 +120,39 @@ def create_app(
         except MediaResolveError as err:
             return web.json_response({"error": str(err)}, status=400)
 
+        raw_audio_url = str(payload.get("audio_url") or "").strip()
+        audio_url: str | None = None
+        if raw_audio_url:
+            try:
+                audio_url = validate_http_url(raw_audio_url)
+            except MediaResolveError as err:
+                return web.json_response({"error": f"Invalid audio URL: {err}"}, status=400)
+
         stream_type = str(payload.get("stream_type") or "mp4").lower()
         headers = payload.get("headers") if isinstance(payload.get("headers"), dict) else {}
+        audio_headers = (
+            payload.get("audio_headers") if isinstance(payload.get("audio_headers"), dict) else None
+        )
         concurrency = int(payload.get("concurrency") or 8)
         lookahead_mb = int(payload.get("lookahead_mb") or 32)
         lookahead_segments = int(payload.get("lookahead_segments") or 10)
+        width = payload.get("width")
+        height = payload.get("height")
+        tbr = payload.get("tbr")
 
         sessions = request.app[SESSIONS_KEY]
+        audio_sessions = request.app[AUDIO_SESSIONS_KEY]
         while len(sessions) >= MAX_ACTIVE_SESSIONS:
             oldest_id = next(iter(sessions))
             old_session = sessions.pop(oldest_id)
             await old_session.close()
+            old_audio = audio_sessions.pop(oldest_id, None)
+            if old_audio:
+                await old_audio.close()
 
         session_id = uuid.uuid4().hex[:12]
         client = request.app[CLIENT_KEY]
+        audio_stream_path: str | None = None
 
         if stream_type == "hls":
             session: RangeStreamSession | HlsStreamSession = HlsStreamSession(
@@ -137,6 +162,11 @@ def create_app(
                 headers=headers,
                 concurrency=concurrency,
                 lookahead_segments=lookahead_segments,
+                audio_url=audio_url,
+                audio_headers=audio_headers,
+                width=int(width) if isinstance(width, (int, float)) else None,
+                height=int(height) if isinstance(height, (int, float)) else None,
+                bandwidth=int(float(tbr) * 1000) if isinstance(tbr, (int, float)) and tbr > 0 else None,
             )
             stream_path = f"/api/stream/{session_id}/hls"
         else:
@@ -149,37 +179,73 @@ def create_app(
                 concurrency=concurrency,
                 lookahead_chunks=lookahead_chunks,
             )
+            audio_session: RangeStreamSession | None = None
+            if audio_url:
+                audio_session = RangeStreamSession(
+                    session_id=f"{session_id}-audio",
+                    url=audio_url,
+                    client=client,
+                    headers=audio_headers or headers,
+                    concurrency=max(2, concurrency // 2),
+                    lookahead_chunks=max(4, lookahead_chunks // 2),
+                )
             try:
-                await session.probe()
+                if audio_session:
+                    await asyncio.gather(session.probe(), audio_session.probe())
+                else:
+                    await session.probe()
             except Exception as err:
                 await session.close()
+                if audio_session:
+                    await audio_session.close()
                 return web.json_response(
                     {"error": f"Unable to probe upstream stream: {err}"}, status=502
                 )
+            if audio_session:
+                audio_sessions[session_id] = audio_session
+                audio_stream_path = f"/api/stream/{session_id}/audio"
             stream_path = f"/api/stream/{session_id}/media"
 
         sessions[session_id] = session
         base_url = f"{request.scheme}://{request.host}"
-        return web.json_response(
-            {
-                "session_id": session_id,
-                "stream_type": stream_type,
-                "stream_path": stream_path,
-                "stream_url": f"{base_url}{stream_path}",
-                "stats": session.stats(),
-            }
-        )
+        resp_payload = {
+            "session_id": session_id,
+            "stream_type": stream_type,
+            "stream_path": stream_path,
+            "stream_url": f"{base_url}{stream_path}",
+            "stats": session.stats(),
+        }
+        if audio_stream_path:
+            resp_payload["audio_stream_path"] = audio_stream_path
+            resp_payload["audio_stream_url"] = f"{base_url}{audio_stream_path}"
+        return web.json_response(resp_payload)
 
     async def handle_session_stats(request: web.Request) -> web.Response:
         session_id = request.match_info["session_id"]
         session = request.app[SESSIONS_KEY].get(session_id)
         if not session:
             return web.json_response({"error": "Session not found."}, status=404)
-        return web.json_response(session.stats())
+        stats = session.stats()
+        audio_session = request.app[AUDIO_SESSIONS_KEY].get(session_id)
+        if audio_session:
+            a_stats = audio_session.stats()
+            stats["cached_chunks"] += a_stats["cached_chunks"]
+            stats["cached_mb"] = round(stats["cached_mb"] + a_stats["cached_mb"], 1)
+            stats["active_workers"] += a_stats["active_workers"]
+            stats["bytes_fetched"] += a_stats["bytes_fetched"]
+            stats["bytes_served"] += a_stats["bytes_served"]
+            stats["cache_hits"] += a_stats["cache_hits"]
+            stats["cache_misses"] += a_stats["cache_misses"]
+            stats["throughput_bps"] += a_stats["throughput_bps"]
+            stats["mode"] = "mp4-range-paired"
+        return web.json_response(stats)
 
     async def handle_delete_session(request: web.Request) -> web.Response:
         session_id = request.match_info["session_id"]
         session = request.app[SESSIONS_KEY].pop(session_id, None)
+        audio_session = request.app[AUDIO_SESSIONS_KEY].pop(session_id, None)
+        if audio_session:
+            await audio_session.close()
         if not session:
             return web.json_response({"error": "Session not found."}, status=404)
         await session.close()
@@ -191,6 +257,13 @@ def create_app(
         if not isinstance(session, RangeStreamSession):
             raise web.HTTPNotFound(text="Stream session not found.")
         return await session.handle_request(request)
+
+    async def handle_stream_audio(request: web.Request) -> web.StreamResponse:
+        session_id = request.match_info["session_id"]
+        audio_session = request.app[AUDIO_SESSIONS_KEY].get(session_id)
+        if not isinstance(audio_session, RangeStreamSession):
+            raise web.HTTPNotFound(text="Audio stream session not found.")
+        return await audio_session.handle_request(request)
 
     async def handle_stream_hls(request: web.Request) -> web.Response:
         session_id = request.match_info["session_id"]
@@ -213,11 +286,12 @@ def create_app(
                 status=400,
             )
 
-        stream_path = (
-            f"/api/stream/{session_id}/hls"
-            if isinstance(session, HlsStreamSession)
-            else f"/api/stream/{session_id}/media"
-        )
+        if session_id in request.app[AUDIO_SESSIONS_KEY]:
+            stream_path = f"/api/stream/{session_id}/audio"
+        elif isinstance(session, HlsStreamSession):
+            stream_path = f"/api/stream/{session_id}/hls"
+        else:
+            stream_path = f"/api/stream/{session_id}/media"
         local_stream_url = f"{request.scheme}://{request.host}{stream_path}"
 
         translations = request.app[TRANSLATIONS_KEY]
@@ -330,10 +404,23 @@ def create_app(
         except MediaResolveError as err:
             return web.json_response({"error": str(err)}, status=400)
 
-        title = str(payload.get("title") or "vk_video").strip()
+        raw_audio_url = str(payload.get("audio_url") or "").strip()
+        audio_url: str | None = None
+        if raw_audio_url:
+            try:
+                audio_url = validate_http_url(raw_audio_url)
+            except MediaResolveError as err:
+                return web.json_response({"error": f"Invalid audio URL: {err}"}, status=400)
+
+        title = str(payload.get("title") or "video").strip()
         stream_type = str(payload.get("stream_type") or "mp4").lower()
+        audio_stream_type = str(payload.get("audio_stream_type") or stream_type).lower()
         headers = payload.get("headers") if isinstance(payload.get("headers"), dict) else {}
+        audio_headers = (
+            payload.get("audio_headers") if isinstance(payload.get("audio_headers"), dict) else None
+        )
         concurrency = int(payload.get("concurrency") or 8)
+        ext = str(payload.get("ext") or "mp4").lower()
 
         downloads = request.app[DOWNLOADS_KEY]
         job = downloads.start_download(
@@ -342,6 +429,10 @@ def create_app(
             stream_type=stream_type,
             headers=headers,
             concurrency=concurrency,
+            audio_url=audio_url,
+            audio_stream_type=audio_stream_type,
+            audio_headers=audio_headers,
+            ext=ext,
         )
         return web.json_response({"job": job.to_dict()}, status=201)
 
@@ -371,6 +462,8 @@ def create_app(
     app.router.add_delete("/api/sessions/{session_id}", handle_delete_session)
     app.router.add_route("GET", "/api/stream/{session_id}/media", handle_stream_media)
     app.router.add_route("HEAD", "/api/stream/{session_id}/media", handle_stream_media)
+    app.router.add_route("GET", "/api/stream/{session_id}/audio", handle_stream_audio)
+    app.router.add_route("HEAD", "/api/stream/{session_id}/audio", handle_stream_audio)
     app.router.add_get("/api/stream/{session_id}/hls", handle_stream_hls)
 
     app.router.add_post("/api/translate", handle_start_translation)
